@@ -10,22 +10,34 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 # ==========================================
-# 功能 1: 安装 Sing-box (Beta)
+# 功能 1: 安装 Sing-box (Beta) (使用最新 deb822 源格式)
 # ==========================================
 function install_singbox() {
     echo "====================================="
     echo "正在安装 Sing-box (Beta)..."
     echo "====================================="
     
+    # 1. 更新并确保 keyring 目录存在
     sudo apt update -y
+    sudo mkdir -p /etc/apt/keyrings
+    
+    # 2. 下载并配置 GPG 密钥
     sudo curl -fsSL https://sing-box.app/gpg.key -o /etc/apt/keyrings/sagernet.asc
     sudo chmod a+r /etc/apt/keyrings/sagernet.asc
     
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/sagernet.asc] https://deb.sagernet.org/ * *" | \
-      sudo tee /etc/apt/sources.list.d/sagernet.list > /dev/null
+    # 3. 写入最新的 deb822 格式源文件
+    echo 'Types: deb
+URIs: https://deb.sagernet.org/
+Suites: *
+Components: *
+Enabled: yes
+Signed-By: /etc/apt/keyrings/sagernet.asc' | sudo tee /etc/apt/sources.list.d/sagernet.sources > /dev/null
       
+    # 4. 更新源并安装 (修正了官方漏掉的 install 关键字)
     sudo apt update
     sudo apt install sing-box-beta -y
+    
+    # 5. 设置开机自启
     sudo systemctl enable sing-box
     
     echo "-------------------------------------"
@@ -42,13 +54,11 @@ function setup_port_forwarding() {
     echo "       配置互动式端口转发 (DNAT)       "
     echo "====================================="
 
-    # 1. 互动式获取用户输入
     read -p "1. 请输入【本机监听端口】 (例如 8080): " local_port
     read -p "2. 请输入【目标 IP 地址】 (例如 8.8.8.8): " dest_ip
     read -p "3. 请输入【目标端口】 (例如 53): " dest_port
     read -p "4. 请选择协议 [1: TCP, 2: UDP, 3: TCP+UDP] (默认 3): " proto_choice
 
-    # 基础输入校验
     if [[ -z "$local_port" || -z "$dest_ip" || -z "$dest_port" ]]; then
         echo "❌ 输入不完整，配置已取消。"
         sleep 2
@@ -66,12 +76,10 @@ function setup_port_forwarding() {
 
     echo ">> 正在配置 nftables 规则..."
     
-    # 创建必要的表和链 (忽略已存在的报错)
     sudo nft add table ip nat 2>/dev/null || true
     sudo nft add chain ip nat prerouting { type nat hook prerouting priority dstnat \; } 2>/dev/null || true
     sudo nft add chain ip nat postrouting { type nat hook postrouting priority srcnat \; } 2>/dev/null || true
 
-    # 根据选择添加 DNAT (端口转发) 规则
     if [[ "$proto_choice" == "1" || "$proto_choice" == "3" || -z "$proto_choice" ]]; then
         sudo nft add rule ip nat prerouting tcp dport "$local_port" dnat to "$dest_ip:$dest_port"
     fi
@@ -79,14 +87,11 @@ function setup_port_forwarding() {
         sudo nft add rule ip nat prerouting udp dport "$local_port" dnat to "$dest_ip:$dest_port"
     fi
 
-    # 添加 SNAT (伪装) 规则，确保流量能原路返回
     DEFAULT_IFACE=$(ip route show default | awk '/default/ {print $5}')
     if [ -n "$DEFAULT_IFACE" ]; then
-        # 避免重复添加伪装规则
         sudo nft add rule ip nat postrouting oifname "$DEFAULT_IFACE" masquerade 2>/dev/null || true
     fi
 
-    # 保存规则使其持久化
     sudo nft list ruleset > /etc/nftables.conf
 
     echo "-------------------------------------"
